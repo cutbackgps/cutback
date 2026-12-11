@@ -1,257 +1,118 @@
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CUTBACK GPS</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#101310;color:white;font-family:Arial,sans-serif}
-header{padding:16px;background:#101310}
-h1{margin:0;color:#baff35;font-size:38px;font-style:italic}
-small{color:#aaa}
-#map{height:48vh;min-height:240px;width:100%;background:#252925}
-.panel{padding:12px}
-.row{display:flex;gap:8px;margin:8px 0}
-.row>*{flex:1}
-button,input{font:inherit;padding:13px;border-radius:10px;border:1px solid #41483d;background:#252925;color:white}
-button{cursor:pointer}
-button.active,.primary{background:#baff35;color:#111;font-weight:bold}
-input{width:100%;margin:5px 0}
-#status{padding:14px;background:#202620;border-radius:10px;line-height:1.5}
-#results button{width:100%;text-align:left;margin:4px 0}
-a{color:#baff35}
-</style>
-</head>
-<body>
-<header>
-<h1>CUTBACK</h1>
-<small>LESS HIGHWAY. MORE YOUR WAY.</small>
-</header>
-
-<div class="panel">
-<div class="row">
-<button id="car" class="active" onclick="vehicle('car')">Car</button>
-<button id="bike" onclick="vehicle('bike')">Motorcycle</button>
-</div>
-<input id="destination" placeholder="Enter a destination in the USA">
-<div class="row">
-<button class="primary" onclick="search()">Search</button>
-<button onclick="locate()">My GPS</button>
-</div>
-<div id="results"></div>
-</div>
-
-<div id="map"></div>
-
-<div class="panel">
-<div class="row">
-<button onclick="locate()">My location</button>
-<button onclick="savePlace()">Save place</button>
-<button onclick="favorites()">Favorites</button>
-</div>
-<div class="row">
-<button onclick="share()">Share place</button>
-<button onclick="fuel()">Find fuel</button>
-</div>
-<div id="status">Allow location access to display your live GPS position.</div>
-<p><small>CUTBACK V0.3 • Development release. Real maps and GPS. Turn-by-turn routing is not yet available. Internet connection required.</small></p>
-</div>
-
 <script>
-const $=id=>document.getElementById(id);
-const status=$('status');
-const results=$('results');
-let mode='car';
-let position=null;
-let selected=null;
-let gpsMarker=null;
-let accuracyCircle=null;
-let destinationMarker=null;
-let watchId=null;
-let lastSearch=0;
+let routeLine = null;
+let routeRequest = 0;
 
-const map=L.map('map').setView([39.5,-98.35],4);
+const routeButton = document.createElement('button');
+routeButton.textContent = 'Calculate Driving Route';
+routeButton.className = 'primary';
+routeButton.style.width = '100%';
+routeButton.style.margin = '10px 0';
+status.before(routeButton);
 
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
-maxZoom:19,
-attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-}).addTo(map);
+routeButton.onclick = async function () {
+  if (!position) {
+    locate();
+    status.textContent = 'Wait for GPS, then calculate your route.';
+    return;
+  }
 
-function vehicle(v){
-mode=v;
-$('car').className=v==='car'?'active':'';
-$('bike').className=v==='bike'?'active':'';
-}
+  if (!selected) {
+    status.textContent = 'Search and select a destination first.';
+    return;
+  }
 
-function locate(){
-if(!navigator.geolocation){
-status.textContent='GPS is not supported by this browser.';
-return;
-}
-if(watchId!==null){
-if(position)map.setView(position,16);
-return;
-}
-status.textContent='Acquiring your GPS location...';
-watchId=navigator.geolocation.watchPosition(p=>{
-let first=!position;
-position=[p.coords.latitude,p.coords.longitude];
+  const request = ++routeRequest;
+  routeButton.disabled = true;
+  status.textContent = 'Calculating driving route...';
 
-if(!gpsMarker){
-gpsMarker=L.circleMarker(position,{
-radius:9,color:'#ffffff',weight:3,
-fillColor:'#8cff00',fillOpacity:1
-}).addTo(map);
-}else{
-gpsMarker.setLatLng(position);
-}
+  const start = position[1] + ',' + position[0];
+  const end = selected.lon + ',' + selected.lat;
 
-if(!accuracyCircle){
-accuracyCircle=L.circle(position,{
-radius:p.coords.accuracy,
-color:'#8cff00',fillOpacity:0.08
-}).addTo(map);
-}else{
-accuracyCircle.setLatLng(position);
-accuracyCircle.setRadius(p.coords.accuracy);
-}
+  try {
+    const url =
+      'https://router.project-osrm.org/route/v1/driving/' +
+      start + ';' + end +
+      '?overview=full&geometries=geojson&steps=true';
 
-if(first)map.setView(position,16);
-status.textContent='GPS active. Estimated accuracy: '+Math.round(p.coords.accuracy)+' meters.';
-},e=>{
-status.textContent='GPS unavailable: '+e.message;
-if(watchId!==null)navigator.geolocation.clearWatch(watchId);
-watchId=null;
-},{
-enableHighAccuracy:true,
-maximumAge:5000,
-timeout:20000
-});
-}
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Routing unavailable');
 
-async function search(){
-let q=$('destination').value.trim();
-if(!q){
-status.textContent='Enter an address or destination.';
-return;
-}
-if(Date.now()-lastSearch<1100)return;
-lastSearch=Date.now();
-results.replaceChildren();
-status.textContent='Searching for your destination...';
+    const data = await response.json();
+    if (request !== routeRequest) return;
 
-try{
-let url='https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=us&limit=5&q='+encodeURIComponent(q);
-let response=await fetch(url);
-if(!response.ok)throw new Error('Search service unavailable');
-let data=await response.json();
+    if (data.code !== 'Ok' || !data.routes.length) {
+      throw new Error('No driving route found');
+    }
 
-if(!data.length){
-status.textContent='No matching destination found.';
-return;
-}
+    const route = data.routes[0];
 
-for(let place of data){
-let b=document.createElement('button');
-b.textContent=place.display_name;
-b.onclick=()=>choose({
-lat:Number(place.lat),
-lon:Number(place.lon),
-name:place.display_name
-});
-results.append(b);
-}
-status.textContent='Select your destination.';
-}catch(e){
-status.textContent='Search unavailable. Try again later.';
-}
-}
+    if (routeLine) map.removeLayer(routeLine);
 
-function choose(place){
-selected=place;
-results.replaceChildren();
-if(destinationMarker)map.removeLayer(destinationMarker);
-destinationMarker=L.marker([place.lat,place.lon]).addTo(map);
-let label=document.createElement('span');
-label.textContent=place.name;
-destinationMarker.bindPopup(label).openPopup();
-map.setView([place.lat,place.lon],15);
-$('destination').value=place.name;
-status.textContent='Destination selected. Driving routes are not yet implemented.';
-}
+    routeLine = L.geoJSON(route.geometry, {
+      style: {
+        color: '#84cc16',
+        weight: 7,
+        opacity: 0.95
+      }
+    }).addTo(map);
 
-function savePlace(){
-if(!selected){
-status.textContent='Search and select a destination first.';
-return;
-}
-try{
-let saved=JSON.parse(localStorage.getItem('cutback-places')||'[]');
-saved.push(selected);
-localStorage.setItem('cutback-places',JSON.stringify(saved));
-status.textContent='Destination saved.';
-}catch(e){
-status.textContent='Local storage unavailable.';
-}
-}
+    map.fitBounds(routeLine.getBounds(), {
+      padding: [35, 35]
+    });
 
-function favorites(){
-results.replaceChildren();
-try{
-let saved=JSON.parse(localStorage.getItem('cutback-places')||'[]');
-for(let place of saved){
-let b=document.createElement('button');
-b.textContent=place.name;
-b.onclick=()=>choose(place);
-results.append(b);
-}
-status.textContent=saved.length?'Select a saved destination.':'No saved destinations yet.';
-}catch(e){
-status.textContent='Saved places unavailable.';
-}
-}
+    const miles = (route.distance / 1609.344).toFixed(1);
+    const minutes = Math.round(route.duration / 60);
 
-async function share(){
-if(!selected){
-status.textContent='Select a destination first.';
-return;
-}
-let url=new URL(location.href);
-url.searchParams.set('lat',selected.lat);
-url.searchParams.set('lon',selected.lon);
-url.searchParams.set('name',selected.name);
-try{
-if(navigator.share){
-await navigator.share({title:'CUTBACK GPS',url:url.href});
-}else{
-await navigator.clipboard.writeText(url.href);
-status.textContent='Destination link copied.';
-}
-}catch(e){
-status.textContent=url.href;
-}
-}
+    status.textContent =
+      'Distance: ' + miles + ' miles | ' +
+      'Estimated travel time: ' + minutes + ' minutes.';
 
-function fuel(){
-status.textContent='Real fuel search is not connected yet. No simulated stations will be displayed.';
-}
+    const directions = document.createElement('details');
+    const heading = document.createElement('summary');
+    heading.textContent = 'Driving directions';
+    directions.append(heading);
 
-$('destination').addEventListener('keydown',e=>{
-if(e.key==='Enter')search();
-});
+    const list = document.createElement('ol');
 
-let params=new URLSearchParams(location.search);
-if(params.has('lat')&&params.has('lon')){
-let lat=Number(params.get('lat'));
-let lon=Number(params.get('lon'));
-if(Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180){
-choose({lat,lon,name:params.get('name')||'Shared destination'});
-}
-}
+    for (const leg of route.legs) {
+      for (const step of leg.steps) {
+        const item = document.createElement('li');
+        const maneuver = step.maneuver;
+
+        item.textContent =
+          maneuver.type.replaceAll('_', ' ') +
+          (maneuver.modifier ? ' ' + maneuver.modifier : '') +
+          (step.name ? ' — ' + step.name : '') +
+          ' (' + (step.distance / 1609.344).toFixed(2) +
+          ' mi)';
+
+        list.append(item);
+      }
+    }
+
+    directions.append(list);
+    status.append(directions);
+
+  } catch (error) {
+    status.textContent =
+      'Unable to calculate route: ' + error.message;
+  } finally {
+    routeButton.disabled = false;
+  }
+};
+
+const originalChoose = choose;
+
+choose = function(place) {
+  routeRequest++;
+  if (routeLine) {
+    map.removeLayer(routeLine);
+    routeLine = null;
+  }
+
+  originalChoose(place);
+  status.textContent =
+    'Destination selected. Tap Calculate Driving Route.';
+};
 </script>
-</body>
-</html>
