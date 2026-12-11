@@ -1,0 +1,251 @@
+
+<!doctype html>
+<html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CUTBACK</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101311;color:white;font:16px system-ui}
+main{max-width:650px;margin:auto;padding:22px}
+h1{font-style:italic;color:#baff35;margin:0;font-size:42px}
+small{color:#aaa}
+button,input,select{font:inherit;border:1px solid #41483d;border-radius:12px;padding:13px;background:#242a25;color:white}
+button{cursor:pointer}
+button.active,.primary{background:#baff35;color:#111;font-weight:bold}
+input{width:100%;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1}
+section{background:#1b211c;padding:16px;border-radius:16px;margin:14px 0}
+svg{width:100%;background:#202a22;border-radius:12px}
+p{line-height:1.5}
+#out button{margin:5px 0;width:100%}
+</style>
+<main>
+<h1>CUTBACK</h1>
+<small>LESS HIGHWAY. MORE YOUR WAY. • V0.2 DEMO</small>
+<section>
+<div class="row">
+<button id="car" class="active" onclick="vehicle('car')">Car</button>
+<button id="bike" onclick="vehicle('bike')">Motorcycle</button>
+</div>
+<input id="dest" placeholder="Where to? (demo destination)">
+<div class="row">
+<button class="primary" onclick="route('smart')">Smart route</button>
+<button onclick="route('short')">Shortest</button>
+<button onclick="route('safe')">Safety-first</button>
+</div>
+</section>
+<div class="row" style="margin-bottom:10px">
+<button id="standard" onclick="view('standard')">Standard</button>
+<button id="three" onclick="view('three')">3D</button>
+<button id="satellite" onclick="view('satellite')">Satellite preview</button>
+</div>
+<svg id="map" viewBox="0 0 340 230">
+<defs>
+<pattern id="aerial" width="45" height="35" patternUnits="userSpaceOnUse">
+<rect width="45" height="35" fill="#344332"/>
+<rect x="3" y="4" width="18" height="12" fill="#756e59"/>
+<rect x="25" y="18" width="16" height="13" fill="#536448"/>
+</pattern>
+</defs>
+<rect id="ground" width="340" height="230" fill="#26352b"/>
+<g id="buildings"></g>
+<g stroke="#465348" stroke-width="9" fill="none">
+<path d="M20 190 L320 35"/>
+<path d="M40 190 L40 95 L180 95 L180 35 L310 35"/>
+<path d="M40 190 L140 190 L140 145 L260 145 L260 35 L310 35"/>
+</g>
+<path id="line" d="M40 190 L40 95 L180 95 L180 35 L310 35" stroke="#baff35" stroke-width="5" fill="none" stroke-linejoin="round"/>
+<circle cx="40" cy="190" r="8" fill="white"/>
+<circle cx="310" cy="35" r="8" fill="#baff35"/>
+<g fill="white" font-size="11">
+<text x="15" y="215">START</text>
+<text x="245" y="20">DESTINATION</text>
+<text x="110" y="82">LOCAL ROADS</text>
+</g>
+</svg>
+<small>Illustrative map — buildings and satellite-style textures are simulated, not real imagery.</small>
+<section id="out" aria-live="polite">Enter a destination to explore sample routes.</section>
+<div class="row">
+<button class="primary" onclick="fuel()">Find fuel</button>
+<button onclick="save()">Save place</button>
+<button onclick="favorites()">Favorites</button>
+</div>
+<section class="row">
+<button onclick="share()">Share route</button>
+<button onclick="offline()">Offline maps</button>
+<button onclick="suggest()">Shortcut alert</button>
+</section>
+<small>Prototype only. No live traffic, real geographic data or satellite imagery, verified safety data, real fuel locations, offline road database or dashboard integration.</small>
+</main>
+<script>
+let mode='smart',v='car';
+const $=id=>document.getElementById(id),out=$('out'),d=$('dest');
+
+function vehicle(x){
+v=x;
+$('car').className=x==='car'?'active':'';
+$('bike').className=x==='bike'?'active':'';
+}
+
+const routes={
+smart:['Smart route','12 mi · 22 min','M40 190 L40 95 L180 95 L180 35 L310 35'],
+short:['Shortest','10 mi · 25 min','M40 190 L310 35'],
+safe:['Safety-first candidate','14 mi · 27 min','M40 190 L140 190 L140 145 L260 145 L260 35 L310 35']
+};
+
+function route(x){
+mode=x;
+let r=routes[x];
+$('line').setAttribute('d',r[2]);
+out.textContent=r[0]+' — '+(d.value||'Sample destination')+' · '+v+' | '+r[1]+' (simulated; safety not verified).';
+let b=document.createElement('button');
+b.textContent='Start demo navigation';
+b.onclick=()=>{
+out.textContent='Demo navigation: follow the highlighted route. Not for driving.';
+};
+out.append(b);
+}
+
+function fuel(){
+out.textContent='Sample stations ahead (fictional):';
+for(let s of ['Station A · 1.2 mi ahead · 2 min detour','Station B · 3.4 mi ahead · 1 min detour']){
+let b=document.createElement('button');
+b.textContent=s;
+b.onclick=()=>out.textContent='Demo fuel stop selected. Original destination retained.';
+out.append(b);
+}
+}
+
+function save(){
+if(!d.value.trim()){
+out.textContent='Enter a destination first.';
+return;
+}
+try{
+let a=JSON.parse(localStorage.getItem('cutback')||'[]');
+a.push(d.value);
+localStorage.setItem('cutback',JSON.stringify([...new Set(a)]));
+out.textContent='Saved '+d.value;
+}catch(e){
+out.textContent='Local storage unavailable.';
+}
+}
+
+function favorites(){
+out.textContent='Saved places:';
+try{
+for(let s of JSON.parse(localStorage.getItem('cutback')||'[]')){
+let b=document.createElement('button');
+b.textContent=s;
+b.onclick=()=>{
+d.value=s;
+route(mode);
+};
+out.append(b);
+}
+}catch(e){
+out.textContent='Local storage unavailable.';
+}
+}
+
+function share(){
+let u=new URL(location.href);
+u.searchParams.set('destination',d.value);
+u.searchParams.set('mode',mode);
+u.searchParams.set('vehicle',v);
+out.textContent='Demo route link (requires hosting for sharing): ';
+let i=document.createElement('input');
+i.value=u.href;
+out.append(i);
+i.select();
+}
+
+function offline(){
+out.textContent='Offline maps: planned regional downloads. This demo file works offline, but contains no actual road data.';
+}
+
+function suggest(){
+out.textContent='Simulated shortcut: save 2 miles. Switch routes?';
+for(let [label,fn] of [['Accept',()=>route('short')],['Keep current route',()=>route(mode)]]){
+let b=document.createElement('button');
+b.textContent=label;
+b.onclick=fn;
+out.append(b);
+}
+}
+
+let q=new URLSearchParams(location.search);
+if(q.has('destination')){
+d.value=q.get('destination');
+vehicle(q.get('vehicle')==='bike'?'bike':'car');
+route(Object.hasOwn(routes,q.get('mode'))?q.get('mode'):'smart');
+}
+
+const buildings=$('buildings'),ns='http://www.w3.org/2000/svg';
+let currentView='standard';
+
+function shape(tag,attrs){
+let el=document.createElementNS(ns,tag);
+for(let k in attrs)el.setAttribute(k,attrs[k]);
+buildings.append(el);
+}
+
+function view(x){
+currentView=x;
+try{
+localStorage.setItem('cutback-map-view',x);
+}catch(e){}
+for(let k of ['standard','three','satellite'])
+$(k).className=k===x?'active':'';
+
+$('ground').setAttribute('fill',x==='satellite'?'url(#aerial)':'#26352b');
+buildings.replaceChildren();
+
+let blocks=[
+[12,20,22,28],[55,18,32,20],
+[105,30,35,25],[145,10,20,35],
+[195,55,25,25],[230,60,22,28],
+[275,80,35,30],[65,115,24,22],
+[100,130,24,25],[155,155,28,20],
+[195,170,35,30],[280,170,30,35],
+[8,120,20,35],[285,5,28,17],
+[205,105,24,20]
+];
+
+for(let [a,b,w,h] of blocks){
+let z=x==='three'?9+(a%13):0;
+if(z){
+shape('polygon',{
+points:`${a},${b} ${a+w},${b} ${a+w},${b-z} ${a},${b-z}`,
+fill:'#87928a'
+});
+shape('polygon',{
+points:`${a+w},${b} ${a+w+7},${b-7} ${a+w+7},${b+h-7} ${a+w},${b+h}`,
+fill:'#39463e'
+});
+shape('polygon',{
+points:`${a},${b-z} ${a+w},${b-z} ${a+w+7},${b-z-7} ${a+7},${b-z-7}`,
+fill:'#b0b9ac'
+});
+}
+shape('rect',{
+x:a,y:b,width:w,height:h,rx:2,
+fill:x==='satellite'?'#8c8273':x==='three'?'#647269':'#53645a',
+stroke:'#202a22'
+});
+if(z)shape('path',{
+d:`M${a} ${b} L${a} ${b-z} L${a+w} ${b-z} L${a+w} ${b}`,
+fill:'#849087',stroke:'#49574d'
+});
+}
+}
+
+try{
+let last=localStorage.getItem('cutback-map-view');
+if(['standard','three','satellite'].includes(last))
+currentView=last;
+}catch(e){}
+view(currentView);
+</script>
+</html>
