@@ -13,22 +13,29 @@ body{margin:0;background:#101310;color:white;font-family:Arial,sans-serif}
 header{padding:16px}
 h1{margin:0;color:#baff35;font-size:38px;font-style:italic}
 small{color:#aaa}
-#map{height:48vh;min-height:260px;background:#252925}
+#map{height:46vh;min-height:260px;background:#252925}
 .panel{padding:12px}
-.row{display:flex;gap:8px;margin:8px 0}
+.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
 .row>*{flex:1}
 button,input{font:inherit;padding:13px;border-radius:10px;border:1px solid #41483d;background:#252925;color:white}
 button{cursor:pointer}
 button.active,.primary{background:#baff35;color:#111;font-weight:bold}
-button:disabled{opacity:.5}
+button:disabled{opacity:.45}
 input{width:100%;margin:5px 0}
-#status{padding:14px;background:#202620;border-radius:10px;line-height:1.5}
+#status,#navigation{padding:14px;background:#202620;border-radius:10px;line-height:1.5}
+#navigation{margin:10px 12px;border:1px solid #baff35}
+#arrow{font-size:60px;color:#baff35;text-align:center}
+#instruction{font-size:23px;font-weight:bold;text-align:center}
+#remaining{text-align:center;color:#baff35;margin-top:10px}
 #results button{width:100%;text-align:left;margin:4px 0}
+#navMode{color:#baff35;text-align:center;font-weight:bold}
 a{color:#baff35}
 li{padding:5px}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
+
 <header>
 <h1>CUTBACK</h1>
 <small>LESS HIGHWAY. MORE YOUR WAY.</small>
@@ -47,11 +54,26 @@ li{padding:5px}
 <div id="results"></div>
 </div>
 
+<div id="navigation" hidden>
+<div id="navMode"></div>
+<div id="arrow">↑</div>
+<div id="instruction">Ready</div>
+<div id="remaining"></div>
+<div class="row">
+<button id="mute">Mute voice</button>
+<button id="stop">End Navigation</button>
+</div>
+</div>
+
 <div id="map"></div>
 
 <div class="panel">
 <div class="row">
 <button id="route" class="primary">Calculate Driving Route</button>
+</div>
+<div class="row">
+<button id="start" class="primary" disabled>Start Navigation</button>
+<button id="preview" disabled>Preview Drive</button>
 </div>
 <div class="row">
 <button id="save">Save place</button>
@@ -60,410 +82,632 @@ li{padding:5px}
 </div>
 <div id="status" role="status">Initializing CUTBACK...</div>
 <div id="directions"></div>
-<p><small>CUTBACK V0.4 — Testing release. Internet required. Routes use a temporary public routing service. No live traffic or verified motorcycle routing. Not for active driving use.</small></p>
+<p><small>CUTBACK V0.5 — Experimental navigation. Preview Drive is simulated. Live guidance is unvalidated. Do not rely on this release while driving. Internet required.</small></p>
 </div>
 
 <script>
 "use strict";
 
-const $ = id => document.getElementById(id);
-const message = text => {
-  $("status").textContent = text;
-};
-
-let position = null;
-let selected = null;
-let gpsMarker = null;
-let accuracyCircle = null;
-let destinationMarker = null;
-let routeLine = null;
-let watchId = null;
-let revision = 0;
-let lastSearch = 0;
-let mode = "car";
-
-function initialize() {
-  if (typeof L === "undefined") {
-    message("Map service failed to load. Check your internet connection and refresh.");
-    return;
-  }
-
-  const map = L.map("map").setView([39.5,-98.35],4);
-
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{
-    maxZoom:19,
-    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-  }).addTo(map);
-
-  function setMode(value) {
-    mode = value;
-    $("car").classList.toggle("active",value === "car");
-    $("bike").classList.toggle("active",value === "bike");
-    if (value === "bike") {
-      message("Motorcycle preview: currently uses standard car routes.");
-    }
-  }
-
-  function locate() {
-    if (!navigator.geolocation) {
-      message("GPS is unavailable in this browser.");
-      return;
-    }
-
-    if (watchId !== null) {
-      if (position) map.setView(position,16);
-      return;
-    }
-
-    message("Acquiring GPS location...");
-
-    watchId = navigator.geolocation.watchPosition(p => {
-      const first = !position;
-      position = [p.coords.latitude,p.coords.longitude];
-
-      if (!gpsMarker) {
-        gpsMarker = L.circleMarker(position,{
-          radius:9,
-          color:"white",
-          weight:3,
-          fillColor:"#baff35",
-          fillOpacity:1
-        }).addTo(map);
-
-        accuracyCircle = L.circle(position,{
-          radius:p.coords.accuracy,
-          color:"#baff35",
-          fillOpacity:0.08
-        }).addTo(map);
-      } else {
-        gpsMarker.setLatLng(position);
-        accuracyCircle.setLatLng(position);
-        accuracyCircle.setRadius(p.coords.accuracy);
-      }
-
-      if (first) {
-        map.setView(position,16);
-        message("GPS active. Search for your destination.");
-      }
-
-    }, error => {
-      message("GPS unavailable: " + error.message);
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-      }
-      watchId = null;
-    },{
-      enableHighAccuracy:true,
-      maximumAge:5000,
-      timeout:20000
-    });
-  }
-
-  function choose(place) {
-    revision++;
-    selected = place;
-    $("results").replaceChildren();
-    $("directions").replaceChildren();
-
-    if (routeLine) {
-      map.removeLayer(routeLine);
-      routeLine = null;
-    }
-
-    if (destinationMarker) {
-      map.removeLayer(destinationMarker);
-    }
-
-    destinationMarker = L.marker([
-      place.lat,place.lon
-    ]).addTo(map);
-
-    const label = document.createElement("span");
-    label.textContent = place.name;
-    destinationMarker.bindPopup(label).openPopup();
-
-    map.setView([place.lat,place.lon],15);
-    $("destination").value = place.name;
-
-    message("Destination selected. Tap Calculate Driving Route.");
-  }
-
-  async function search() {
-    const query = $("destination").value.trim();
-
-    if (!query) {
-      message("Enter a destination first.");
-      return;
-    }
-
-    if (Date.now() - lastSearch < 1100) return;
-    lastSearch = Date.now();
-
-    $("search").disabled = true;
-    $("results").replaceChildren();
-    message("Searching for your destination...");
-
-    try {
-      const url =
-        "https://nominatim.openstreetmap.org/search" +
-        "?format=jsonv2&countrycodes=us&limit=5&q=" +
-        encodeURIComponent(query);
-
-      const response = await fetch(url);
-
-      if (!response.ok) {
-        throw new Error("Search service unavailable");
-      }
-
-      const data = await response.json();
-
-      if (!data.length) {
-        message("No matching destination found.");
-        return;
-      }
-
-      for (const place of data) {
-        const button = document.createElement("button");
-        button.textContent = place.display_name;
-
-        button.onclick = () => choose({
-          lat:Number(place.lat),
-          lon:Number(place.lon),
-          name:place.display_name
-        });
-
-        $("results").append(button);
-      }
-
-      message("Select your destination from the results.");
-
-    } catch (error) {
-      message("Search failed: " + error.message);
-    } finally {
-      $("search").disabled = false;
-    }
-  }
-
-  async function calculateRoute() {
-    if (!selected) {
-      message("Search and select a destination first.");
-      return;
-    }
-
-    if (!position) {
-      locate();
-      message("Allow GPS access, then tap Calculate Driving Route again.");
-      return;
-    }
-
-    const request = ++revision;
-    $("route").disabled = true;
-    $("directions").replaceChildren();
-    message("Calculating your driving route...");
-
-    try {
-      const start = position[1] + "," + position[0];
-      const end = selected.lon + "," + selected.lat;
-
-      const url =
-        "https://router.project-osrm.org/route/v1/driving/" +
-        start + ";" + end +
-        "?overview=full&geometries=geojson&steps=true";
-
-      const response = await fetch(url);
-
-      if (!response.ok) {
-        throw new Error("Routing service unavailable");
-      }
-
-      const data = await response.json();
-
-      if (request !== revision) return;
-
-      if (data.code !== "Ok" || !data.routes.length) {
-        throw new Error("No driving route found");
-      }
-
-      const route = data.routes[0];
-
-      if (routeLine) map.removeLayer(routeLine);
-
-      routeLine = L.geoJSON(route.geometry,{
-        style:{
-          color:"#84cc16",
-          weight:7,
-          opacity:0.95
-        }
-      }).addTo(map);
-
-      map.fitBounds(routeLine.getBounds(),{
-        padding:[30,30]
-      });
-
-      const miles = (route.distance / 1609.344).toFixed(1);
-      const minutes = Math.round(route.duration / 60);
-      const hours = Math.floor(minutes / 60);
-      const remaining = minutes % 60;
-
-      message(
-        miles + " miles | Estimated time: " +
-        hours + " hr " + remaining + " min" +
-        (mode === "bike" ? " | Car routing profile" : "")
-      );
-
-      const details = document.createElement("details");
-      const summary = document.createElement("summary");
-      summary.textContent = "View driving directions";
-      details.append(summary);
-
-      const list = document.createElement("ol");
-
-      for (const leg of route.legs) {
-        for (const step of leg.steps) {
-          const item = document.createElement("li");
-          const m = step.maneuver;
-
-          item.textContent =
-            m.type.replace(/_/g," ") +
-            (m.modifier ? " " + m.modifier : "") +
-            (step.name ? " — " + step.name : "") +
-            " (" + (step.distance / 1609.344).toFixed(2) +
-            " mi)";
-
-          list.append(item);
-        }
-      }
-
-      details.append(list);
-      $("directions").append(details);
-
-    } catch (error) {
-      if (request === revision) {
-        message("Routing failed: " + error.message);
-      }
-    } finally {
-      $("route").disabled = false;
-    }
-  }
-
-  function savePlace() {
-    if (!selected) {
-      message("Select a destination first.");
-      return;
-    }
-
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem("cutback-places") || "[]"
-      );
-
-      if (!saved.some(p =>
-        p.lat === selected.lat && p.lon === selected.lon
-      )) {
-        saved.push(selected);
-      }
-
-      localStorage.setItem(
-        "cutback-places",JSON.stringify(saved)
-      );
-
-      message("Destination saved.");
-    } catch (error) {
-      message("Local storage unavailable.");
-    }
-  }
-
-  function favorites() {
-    $("results").replaceChildren();
-
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem("cutback-places") || "[]"
-      );
-
-      for (const place of saved) {
-        const button = document.createElement("button");
-        button.textContent = place.name;
-        button.onclick = () => choose(place);
-        $("results").append(button);
-      }
-
-      message(saved.length ?
-        "Select a saved destination." :
-        "No saved destinations yet."
-      );
-
-    } catch (error) {
-      message("Saved destinations unavailable.");
-    }
-  }
-
-  async function share() {
-    if (!selected) {
-      message("Select a destination first.");
-      return;
-    }
-
-    const url = new URL(location.href);
-    url.searchParams.set("lat",selected.lat);
-    url.searchParams.set("lon",selected.lon);
-    url.searchParams.set("name",selected.name);
-
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title:"CUTBACK GPS",
-          url:url.href
-        });
-      } else {
-        await navigator.clipboard.writeText(url.href);
-        message("Destination link copied.");
-      }
-    } catch (error) {
-      message(url.href);
-    }
-  }
-
-  $("car").onclick = () => setMode("car");
-  $("bike").onclick = () => setMode("bike");
-  $("locate").onclick = locate;
-  $("search").onclick = search;
-  $("route").onclick = calculateRoute;
-  $("save").onclick = savePlace;
-  $("favorites").onclick = favorites;
-  $("share").onclick = share;
-
-  $("destination").addEventListener("keydown",event => {
-    if (event.key === "Enter") search();
-  });
-
-  message("CUTBACK ready. Tap My GPS to begin.");
-
-  const params = new URLSearchParams(location.search);
-
-  if (params.has("lat") && params.has("lon")) {
-    const lat = Number(params.get("lat"));
-    const lon = Number(params.get("lon"));
-
-    if (
-      Number.isFinite(lat) &&
-      Number.isFinite(lon) &&
-      Math.abs(lat) <= 90 &&
-      Math.abs(lon) <= 180
-    ) {
-      choose({
-        lat:lat,
-        lon:lon,
-        name:params.get("name") || "Shared destination"
-      });
-    }
-  }
+const $=id=>document.getElementById(id);
+const message=t=>$("status").textContent=t;
+
+let map,position=null,selected=null;
+let gpsMarker=null,destinationMarker=null;
+let accuracyCircle=null,routeLine=null;
+let previewMarker=null,watchId=null;
+let activeRoute=null,steps=[];
+let revision=0,lastSearch=0;
+let mode="car",navMode=null;
+let stepIndex=0,previewTimer=null;
+let muted=false,lastSpoken="";
+let wakeLock=null,approaching=false;
+
+function miles(m){
+return (m/1609.344).toFixed(1);
 }
 
-try {
-  initialize();
-} catch (error) {
-  message("CUTBACK startup error: " + error.message);
+function duration(seconds){
+const m=Math.round(seconds/60);
+return Math.floor(m/60)+" hr "+m%60+" min";
+}
+
+function distance(a,b){
+const rad=Math.PI/180;
+const dlat=(b[0]-a[0])*rad;
+const dlon=(b[1]-a[1])*rad;
+const h=Math.sin(dlat/2)**2+
+Math.cos(a[0]*rad)*Math.cos(b[0]*rad)*
+Math.sin(dlon/2)**2;
+return 6371000*2*Math.asin(Math.sqrt(Math.min(1,h)));
+}
+
+function speak(text){
+if(muted||!("speechSynthesis" in window))return;
+if(text===lastSpoken)return;
+lastSpoken=text;
+window.speechSynthesis.cancel();
+const voice=new SpeechSynthesisUtterance(text);
+voice.lang="en-US";
+voice.rate=0.95;
+window.speechSynthesis.speak(voice);
+}
+
+function setMode(value){
+mode=value;
+$("car").classList.toggle("active",value==="car");
+$("bike").classList.toggle("active",value==="bike");
+if(value==="bike"){
+message("Motorcycle preview currently uses car routing.");
+}
+}
+
+function locate(){
+if(!navigator.geolocation){
+message("GPS unavailable in this browser.");
+return;
+}
+if(watchId!==null){
+if(position)map.setView(position,16);
+return;
+}
+
+message("Acquiring GPS location...");
+
+watchId=navigator.geolocation.watchPosition(p=>{
+const first=!position;
+position=[p.coords.latitude,p.coords.longitude];
+
+if(!gpsMarker){
+gpsMarker=L.circleMarker(position,{
+radius:9,color:"white",weight:3,
+fillColor:"#baff35",fillOpacity:1
+}).addTo(map);
+
+accuracyCircle=L.circle(position,{
+radius:p.coords.accuracy,
+color:"#baff35",fillOpacity:0.08
+}).addTo(map);
+}else{
+gpsMarker.setLatLng(position);
+accuracyCircle.setLatLng(position);
+accuracyCircle.setRadius(p.coords.accuracy);
+}
+
+if(first){
+map.setView(position,16);
+message("GPS active. Search for a destination.");
+}
+
+if(navMode==="live"){
+map.panTo(position);
+if(p.coords.accuracy<=40){
+updateLiveNavigation();
+}else{
+message("GPS accuracy is too low for guidance.");
+}
+}
+
+},error=>{
+message("GPS unavailable: "+error.message);
+if(watchId!==null)navigator.geolocation.clearWatch(watchId);
+watchId=null;
+if(navMode==="live")stopNavigation();
+},{
+enableHighAccuracy:true,
+maximumAge:3000,
+timeout:20000
+});
+}
+
+function clearRoute(){
+stopNavigation(false);
+activeRoute=null;
+steps=[];
+$("start").disabled=true;
+$("preview").disabled=true;
+$("directions").replaceChildren();
+if(routeLine){
+map.removeLayer(routeLine);
+routeLine=null;
+}
+}
+
+function choose(place){
+revision++;
+clearRoute();
+selected=place;
+$("results").replaceChildren();
+
+if(destinationMarker)map.removeLayer(destinationMarker);
+
+destinationMarker=L.marker([
+place.lat,place.lon
+]).addTo(map);
+
+const label=document.createElement("span");
+label.textContent=place.name;
+destinationMarker.bindPopup(label).openPopup();
+
+map.setView([place.lat,place.lon],15);
+$("destination").value=place.name;
+message("Destination selected. Calculate your route.");
+}
+
+async function search(){
+const query=$("destination").value.trim();
+if(!query){
+message("Enter a destination first.");
+return;
+}
+if(Date.now()-lastSearch<1100)return;
+lastSearch=Date.now();
+
+$("search").disabled=true;
+$("results").replaceChildren();
+message("Searching for your destination...");
+
+try{
+const url="https://nominatim.openstreetmap.org/search"+
+"?format=jsonv2&countrycodes=us&limit=5&q="+
+encodeURIComponent(query);
+
+const response=await fetch(url);
+if(!response.ok)throw new Error("Search service unavailable");
+
+const data=await response.json();
+
+for(const place of data){
+const button=document.createElement("button");
+button.textContent=place.display_name;
+button.onclick=()=>choose({
+lat:Number(place.lat),
+lon:Number(place.lon),
+name:place.display_name
+});
+$("results").append(button);
+}
+
+message(data.length?
+"Select your destination.":
+"No matching destination found.");
+
+}catch(error){
+message("Search failed: "+error.message);
+}finally{
+$("search").disabled=false;
+}
+}
+
+function instruction(step){
+const m=step.maneuver;
+const road=step.name?" onto "+step.name:"";
+
+switch(m.type){
+case "depart":
+return "Begin your route"+(step.name?" on "+step.name:"");
+case "arrive":
+return "You have reached your destination";
+case "turn":
+return "Turn "+(m.modifier||"ahead")+road;
+case "continue":
+return "Continue"+(m.modifier?" "+m.modifier:"")+road;
+case "merge":
+return "Merge"+(m.modifier?" "+m.modifier:"")+road;
+case "fork":
+return "Keep "+(m.modifier||"ahead")+road;
+case "roundabout":
+case "rotary":
+return "Enter the roundabout"+
+(m.exit?" and take exit "+m.exit:"")+road;
+case "exit roundabout":
+case "exit rotary":
+return "Exit the roundabout"+road;
+case "on ramp":
+return "Take the entrance ramp"+road;
+case "off ramp":
+return "Take the exit ramp"+road;
+case "end of road":
+return "At the end of the road, turn "+
+(m.modifier||"as indicated")+road;
+default:
+return m.type.replace(/_/g," ")+
+(m.modifier?" "+m.modifier:"")+road;
+}
+}
+
+function arrowFor(step){
+const m=step.maneuver;
+if(m.type==="arrive")return "⚑";
+if(m.type==="roundabout"||m.type==="rotary")return "⟳";
+if(m.modifier==="uturn")return "↶";
+if(m.modifier==="slight left")return "↖";
+if(m.modifier==="slight right")return "↗";
+if((m.modifier||"").includes("left"))return "←";
+if((m.modifier||"").includes("right"))return "→";
+return "↑";
+}
+
+async function calculateRoute(){
+if(!selected){
+message("Search and select a destination first.");
+return;
+}
+if(!position){
+locate();
+message("Allow GPS access, then calculate your route again.");
+return;
+}
+
+clearRoute();
+const request=++revision;
+$("route").disabled=true;
+message("Calculating driving route...");
+
+try{
+const start=position[1]+","+position[0];
+const end=selected.lon+","+selected.lat;
+
+const url="https://router.project-osrm.org/route/v1/driving/"+
+start+";"+end+
+"?overview=full&geometries=geojson&steps=true";
+
+const response=await fetch(url);
+if(!response.ok)throw new Error("Routing service unavailable");
+
+const data=await response.json();
+if(request!==revision)return;
+
+if(data.code!=="Ok"||!data.routes.length){
+throw new Error("No driving route found");
+}
+
+activeRoute=data.routes[0];
+steps=activeRoute.legs.flatMap(leg=>leg.steps);
+
+routeLine=L.geoJSON(activeRoute.geometry,{
+style:{color:"#84cc16",weight:7,opacity:0.95}
+}).addTo(map);
+
+map.fitBounds(routeLine.getBounds(),{
+padding:[30,30]
+});
+
+message(miles(activeRoute.distance)+
+" miles | Estimated time: "+
+duration(activeRoute.duration));
+
+const details=document.createElement("details");
+const summary=document.createElement("summary");
+summary.textContent="View driving directions";
+details.append(summary);
+
+const list=document.createElement("ol");
+
+for(const step of steps){
+const item=document.createElement("li");
+item.textContent=instruction(step)+
+" ("+miles(step.distance)+" mi)";
+list.append(item);
+}
+
+details.append(list);
+$("directions").append(details);
+$("start").disabled=!steps.length;
+$("preview").disabled=!steps.length;
+
+}catch(error){
+if(request===revision){
+message("Routing failed: "+error.message);
+}
+}finally{
+$("route").disabled=false;
+}
+}
+
+function showStep(index,meters=null){
+const step=steps[index];
+if(!step)return;
+
+$("arrow").textContent=arrowFor(step);
+$("instruction").textContent=
+(meters!==null&&meters>50?
+"In "+miles(meters)+" miles, ":"")+
+instruction(step);
+
+const remaining=steps.slice(index).reduce(
+(sum,s)=>sum+s.distance,0
+)+(meters||0);
+
+const seconds=steps.slice(index).reduce(
+(sum,s)=>sum+s.duration,0
+);
+
+$("remaining").textContent=
+"Approx. "+miles(remaining)+
+" mi remaining | "+duration(seconds);
+}
+
+async function requestWakeLock(){
+try{
+if("wakeLock" in navigator){
+const lock=await navigator.wakeLock.request("screen");
+if(navMode)wakeLock=lock;
+else await lock.release();
+}
+}catch(error){}
+}
+
+function startNavigation(){
+if(!activeRoute||!steps.length||!position)return;
+
+stopNavigation(false);
+navMode="live";
+stepIndex=steps.length>1?1:0;
+approaching=false;
+lastSpoken="";
+
+$("navigation").hidden=false;
+$("navMode").textContent="EXPERIMENTAL LIVE GUIDANCE";
+$("start").disabled=true;
+$("preview").disabled=true;
+
+map.setView(position,17);
+showStep(stepIndex);
+speak("Experimental navigation started. Follow all road signs.");
+
+requestWakeLock();
+message("Live guidance test active. Not validated for driving.");
+}
+
+function updateLiveNavigation(){
+if(!steps[stepIndex]||!position)return;
+
+const step=steps[stepIndex];
+const point=[
+step.maneuver.location[1],
+step.maneuver.location[0]
+];
+
+const meters=distance(position,point);
+showStep(stepIndex,meters);
+
+if(meters<250&&!approaching){
+approaching=true;
+speak("Upcoming instruction. "+instruction(step));
+}
+
+if(meters<25){
+if(step.maneuver.type==="arrive"){
+speak("You have reached your destination.");
+stopNavigation(false,true);
+message("Destination reached.");
+return;
+}
+
+stepIndex++;
+approaching=false;
+
+if(stepIndex>=steps.length){
+stopNavigation(false);
+message("End of route.");
+}
+}
+}
+
+function previewDrive(){
+if(!activeRoute||!steps.length)return;
+
+stopNavigation(false);
+navMode="preview";
+stepIndex=0;
+lastSpoken="";
+
+$("navigation").hidden=false;
+$("navMode").textContent="SIMULATED DRIVE PREVIEW";
+$("start").disabled=true;
+$("preview").disabled=true;
+
+message("Preview active. Your actual GPS position is unchanged.");
+
+function advance(){
+if(navMode!=="preview")return;
+
+if(stepIndex>=steps.length){
+stopNavigation(false,true);
+message("Driving preview complete.");
+return;
+}
+
+const step=steps[stepIndex];
+const point=[
+step.maneuver.location[1],
+step.maneuver.location[0]
+];
+
+if(!previewMarker){
+previewMarker=L.circleMarker(point,{
+radius:11,color:"white",weight:3,
+fillColor:"#baff35",fillOpacity:1
+}).addTo(map);
+}else{
+previewMarker.setLatLng(point);
+}
+
+map.setView(point,16);
+showStep(stepIndex);
+speak(instruction(step));
+stepIndex++;
+
+previewTimer=setTimeout(advance,6500);
+}
+
+advance();
+}
+
+function stopNavigation(showMessage=true,keepSpeech=false){
+navMode=null;
+
+if(previewTimer!==null){
+clearTimeout(previewTimer);
+previewTimer=null;
+}
+
+if(previewMarker&&map){
+map.removeLayer(previewMarker);
+previewMarker=null;
+}
+
+if(!keepSpeech&&"speechSynthesis" in window){
+window.speechSynthesis.cancel();
+}
+
+if(wakeLock){
+wakeLock.release().catch(()=>{});
+wakeLock=null;
+}
+
+$("navigation").hidden=true;
+$("start").disabled=!activeRoute;
+$("preview").disabled=!activeRoute;
+
+if(showMessage)message("Navigation ended.");
+}
+
+function savePlace(){
+if(!selected){
+message("Select a destination first.");
+return;
+}
+try{
+const saved=JSON.parse(
+localStorage.getItem("cutback-places")||"[]"
+);
+
+if(!saved.some(p=>p.lat===selected.lat&&p.lon===selected.lon)){
+saved.push(selected);
+}
+
+localStorage.setItem(
+"cutback-places",JSON.stringify(saved)
+);
+message("Destination saved.");
+}catch(error){
+message("Local storage unavailable.");
+}
+}
+
+function favorites(){
+$("results").replaceChildren();
+
+try{
+const saved=JSON.parse(
+localStorage.getItem("cutback-places")||"[]"
+);
+
+for(const place of saved){
+const button=document.createElement("button");
+button.textContent=place.name;
+button.onclick=()=>choose(place);
+$("results").append(button);
+}
+
+message(saved.length?
+"Select a saved destination.":
+"No saved destinations yet.");
+
+}catch(error){
+message("Saved destinations unavailable.");
+}
+}
+
+async function share(){
+if(!selected){
+message("Select a destination first.");
+return;
+}
+
+const url=new URL(location.href);
+url.searchParams.set("lat",selected.lat);
+url.searchParams.set("lon",selected.lon);
+url.searchParams.set("name",selected.name);
+
+try{
+if(navigator.share){
+await navigator.share({
+title:"CUTBACK GPS",
+url:url.href
+});
+}else{
+await navigator.clipboard.writeText(url.href);
+message("Destination link copied.");
+}
+}catch(error){
+message(url.href);
+}
+}
+
+function initialize(){
+if(typeof L==="undefined"){
+message("Map failed to load. Check your internet connection.");
+return;
+}
+
+map=L.map("map").setView([39.5,-98.35],4);
+
+L.tileLayer(
+"https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+{
+maxZoom:19,
+attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+}).addTo(map);
+
+$("car").onclick=()=>setMode("car");
+$("bike").onclick=()=>setMode("bike");
+$("locate").onclick=locate;
+$("search").onclick=search;
+$("route").onclick=calculateRoute;
+$("start").onclick=startNavigation;
+$("preview").onclick=previewDrive;
+$("stop").onclick=()=>stopNavigation();
+$("save").onclick=savePlace;
+$("favorites").onclick=favorites;
+$("share").onclick=share;
+
+$("mute").onclick=()=>{
+muted=!muted;
+$("mute").textContent=muted?"Enable voice":"Mute voice";
+if(muted&&"speechSynthesis" in window){
+window.speechSynthesis.cancel();
+}
+};
+
+$("destination").addEventListener("keydown",e=>{
+if(e.key==="Enter")search();
+});
+
+message("CUTBACK ready. Tap My GPS to begin.");
+
+const params=new URLSearchParams(location.search);
+
+if(params.has("lat")&&params.has("lon")){
+const lat=Number(params.get("lat"));
+const lon=Number(params.get("lon"));
+
+if(Number.isFinite(lat)&&Number.isFinite(lon)&&
+Math.abs(lat)<=90&&Math.abs(lon)<=180){
+choose({
+lat:lat,
+lon:lon,
+name:params.get("name")||"Shared destination"
+});
+}
+}
+}
+
+try{
+initialize();
+}catch(error){
+message("CUTBACK startup error: "+error.message);
 }
 </script>
 </body>
